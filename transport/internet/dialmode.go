@@ -1,6 +1,7 @@
 package internet
 
 import (
+	mrand "math/rand/v2"
 	"strconv"
 	"strings"
 
@@ -101,18 +102,46 @@ func CheckDialMode(dialMode string) (spoof bool, err error) {
 	if !strings.Contains(strings.ToLower(dialMode), strings.ToLower(decoy222DialModeName)) {
 		return false, nil
 	}
-	opts, err := parseDialMode(dialMode)
-	if err != nil {
-		return false, err
+	for _, alt := range strings.Split(dialMode, dialModeAltSeparator) {
+		opts, err := parseDialModeOne(alt)
+		if err != nil {
+			return false, err
+		}
+		spoof = spoof || opts.fakeSni != nil
 	}
-	return opts.fakeSni != nil, nil
+	return spoof, nil
 }
 
-// parseDialMode splits a dialMode into its ";"-separated options and parses each. Within
+// dialModeAltSeparator splits a dialMode into alternatives, one of which is picked at random
+// for each dial, e.g. "oob.0||ttl.10||" (an empty alternative leaves that dial untouched) or
+// "Decoy222.auto.a.com||oob.0". All alternatives are validated on every dial.
+const dialModeAltSeparator = "||"
+
+// parseDialMode parses a dialMode; with "||" alternatives it picks one at random.
+func parseDialMode(dialMode string) (*dialModeOptions, error) {
+	alts := strings.Split(dialMode, dialModeAltSeparator)
+	if len(alts) == 1 {
+		return parseDialModeOne(dialMode)
+	}
+	all := make([]*dialModeOptions, 0, len(alts))
+	for _, alt := range alts {
+		opts, err := parseDialModeOne(alt)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, opts)
+	}
+	return all[mrand.IntN(len(all))], nil
+}
+
+// parseDialModeOne splits one alternative into its ";"-separated options and parses each. Within
 // the oob options, and within the ttl options, the unfiltered form can't be combined with
 // the IPv4/IPv6 forms, and each IP family can carry at most one option.
-func parseDialMode(dialMode string) (*dialModeOptions, error) {
+func parseDialModeOne(dialMode string) (*dialModeOptions, error) {
 	opts := &dialModeOptions{}
+	if dialMode == "" {
+		return opts, nil // an empty alternative: no trick for this dial
+	}
 	seen := map[string]bool{} // option name plus family, e.g. "oob", "ttl4"
 	for _, entry := range strings.Split(dialMode, dialModeSeparator) {
 		if value, ok := strings.CutPrefix(entry, decoy222DialModeName+"."); ok {

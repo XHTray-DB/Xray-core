@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"io"
+	mrand "math/rand/v2"
 	gonet "net"
 	"strconv"
 	"strings"
@@ -69,7 +70,7 @@ var (
 //   - drop, how the decoy dies before the server: auto (a TTL measured per server),
 //     auto-ipopt (auto, or IPv4 options when no TTL can work), 1..255 (that TTL), ipopt
 //     (IPv4 options, no IPv6), md5 (a TCP MD5 signature)
-//   - name: the decoy SNI; with the method hex, the decoy's own bytes in hex (6 or more); when they
+//   - name: the decoy SNI, or several joined by "|" (a.com|b.com), one picked at random per dial; with the method hex, the decoy's own bytes in hex (6 or more); when they
 //     are a ClientHello, its random, session ID and key shares are new on each connection
 func Parse(spec string) (*Option, bool) {
 	o := &Option{method: decoyHello}
@@ -94,10 +95,16 @@ func Parse(spec string) (*Option, bool) {
 		o.raw, o.fresh = raw, freshSpans(raw)
 		return o, err == nil && len(raw) > tlsRecordHeader
 	}
-	// lower case: a filter may compare the name byte by byte
-	if o.decoy = strings.ToLower(rest); !ValidName(rest) {
-		return nil, false
+	// name may list several names separated by "|": all must be valid, one is picked at random
+	// on each parse (each dial), so the decoy SNI isn't a fixed fingerprint.
+	names := strings.Split(rest, "|")
+	for _, n := range names {
+		if !ValidName(n) {
+			return nil, false
+		}
 	}
+	// lower case: a filter may compare the name byte by byte
+	o.decoy = strings.ToLower(names[mrand.IntN(len(names))])
 	return o, true
 }
 
