@@ -43,7 +43,7 @@ var (
 // since the SYN-ACK arrives during it. Fails with a clear message without root.
 func Start() error {
 	snifferOnce.Do(func() {
-		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.IPPROTO_TCP, 0)
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.IPPROTO_TCP)
 		if err != nil {
 			snifferErr = errors.New("TCP-Spoofing needs root (raw socket), run the core in root mode").Base(err)
 			return
@@ -112,7 +112,7 @@ func janitor() {
 
 func sender(controllers []Controller, remote string) (int, error) {
 	senderOnce.Do(func() {
-		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.IPPROTO_RAW, 0)
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.IPPROTO_RAW)
 		if err != nil {
 			senderErr = errors.New("TCP-Spoofing needs root (raw socket)").Base(err)
 			return
