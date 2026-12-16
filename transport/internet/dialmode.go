@@ -8,6 +8,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet/decoy"
+	"github.com/xtls/xray-core/transport/internet/tcpspoofing"
 )
 
 // dialMode is a ";"-separated list of options applied to the first writes of a dialed TCP
@@ -51,9 +52,10 @@ const dialModeSeparator = ";"
 // decoy.Parse for the parts: "Decoy222.auto.chatgpt.com", "Decoy222.fullhello.17.chatgpt.com".
 // Not with "oob" or "ttl", and not under a finalmask that splits the ClientHello (fragment).
 const (
-	oobDialModeName      = "oob"
-	ttlDialModeName      = "ttl"
-	decoy222DialModeName = "Decoy222"
+	oobDialModeName         = "oob"
+	ttlDialModeName         = "ttl"
+	decoy222DialModeName    = "Decoy222"
+	tcpSpoofingDialModeName = "TCP-Spoofing"
 )
 
 // dialModePassthroughToken, in place of a value in a list, leaves the write at its
@@ -90,16 +92,17 @@ func (o dialModeOption) appliesTo(ipv6 bool) bool {
 
 // dialModeOptions holds the parsed oob, ttl and Decoy222 options of a dialMode.
 type dialModeOptions struct {
-	oob     []dialModeOption
-	ttl     []dialModeOption
-	fakeSni *decoy.Option
+	oob         []dialModeOption
+	ttl         []dialModeOption
+	fakeSni     *decoy.Option
+	tcpSpoofing *tcpspoofing.Option
 }
 
 // CheckDialMode validates a dialMode that names "Decoy222" when the config is built, so a
 // typo fails the load and not every dial; any other value is passed through as before.
 // spoof reports a "Decoy222" option, which has needs of its own.
 func CheckDialMode(dialMode string) (spoof bool, err error) {
-	if !strings.Contains(strings.ToLower(dialMode), strings.ToLower(decoy222DialModeName)) {
+	if lower := strings.ToLower(dialMode); !strings.Contains(lower, strings.ToLower(decoy222DialModeName)) && !strings.Contains(lower, strings.ToLower(tcpSpoofingDialModeName)) {
 		return false, nil
 	}
 	for _, alt := range strings.Split(dialMode, dialModeAltSeparator) {
@@ -144,6 +147,13 @@ func parseDialModeOne(dialMode string) (*dialModeOptions, error) {
 	}
 	seen := map[string]bool{} // option name plus family, e.g. "oob", "ttl4"
 	for _, entry := range strings.Split(dialMode, dialModeSeparator) {
+		if value, ok := strings.CutPrefix(entry, tcpSpoofingDialModeName+"."); ok {
+			if opts.tcpSpoofing, ok = tcpspoofing.Parse(value); !ok || seen[tcpSpoofingDialModeName] {
+				return nil, errors.New(`invalid dialMode, want "TCP-Spoofing.<domain>" once: `, dialMode)
+			}
+			seen[tcpSpoofingDialModeName] = true
+			continue
+		}
 		if value, ok := strings.CutPrefix(entry, decoy222DialModeName+"."); ok {
 			if opts.fakeSni, ok = decoy.Parse(value); !ok || seen[decoy222DialModeName] {
 				return nil, errors.New(`invalid dialMode, want "Decoy222.[strict.][clienthello|fullhello|hellostart|hostname|hex.]<auto|auto-ipopt|1..255|ipopt|md5>.<domain or hex>" once: `, dialMode)

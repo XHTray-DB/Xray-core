@@ -14,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/transport/internet/decoy"
+	"github.com/xtls/xray-core/transport/internet/tcpspoofing"
 )
 
 var (
@@ -66,9 +67,28 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 		dialOpts = opts
 	}
 
+	tcpSpoof := dialOpts != nil && dialOpts.tcpSpoofing != nil && dest.Network == net.Network_TCP
+	if tcpSpoof {
+		// the raw socket must listen before the dial: the SYN-ACK arrives during it
+		if err := tcpspoofing.Start(); err != nil {
+			return nil, err
+		}
+	}
+
 	conn, err := d.DialInitial(ctx, src, dest, sockopt)
 	if err != nil {
 		return conn, err
+	}
+
+	// TCP-Spoofing: fake ClientHello with a wrong sequence number, ahead of the first write.
+	if tcpSpoof {
+		ControllersLock.Lock()
+		controllers := slices.Clone(Controllers)
+		ControllersLock.Unlock()
+		if err := tcpspoofing.Inject(ctx, conn, dialOpts.tcpSpoofing, controllers); err != nil {
+			conn.Close()
+			return nil, err
+		}
 	}
 
 	// Decoy222: a decoy ClientHello ahead of the first write, see package decoy.
