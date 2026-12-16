@@ -57,12 +57,12 @@ func Start() error {
 	var fd int
 	var err error
 	if runtime.GOOS == "android" {
-		path, enabled, bypassMark := rootHelperEnabled()
+		path, enabled, bypassMark, socketDir := rootHelperEnabled()
 		if enabled {
-			if path == "" || bypassMark == 0 {
-				return errors.New("TCP-Spoofing: root helper is enabled without a path or output bypass mark")
+			if path == "" || bypassMark == 0 || socketDir == "" {
+				return errors.New("TCP-Spoofing: root helper is enabled without a path, output bypass mark, or writable socket directory")
 			}
-			fd, senderFd, err = acquireRootSockets(path, bypassMark)
+			fd, senderFd, err = acquireRootSockets(path, bypassMark, socketDir)
 			if err != nil {
 				return err
 			}

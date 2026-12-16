@@ -18,19 +18,20 @@ import (
 
 var helperConfig struct {
 	sync.Mutex
-	path    string
-	enabled bool
-	mark    uint32
+	path      string
+	enabled   bool
+	mark      uint32
+	socketDir string
 }
 
 // ConfigureRootHelper opts Android into the root socket broker. Disabling it
 // resets broker configuration; call Stop before changing mode during service shutdown.
-func ConfigureRootHelper(helperPath string, enabled bool, bypassMark uint32) error {
-	if enabled && (helperPath == "" || bypassMark == 0) {
-		return fmt.Errorf("TCP-Spoofing: enabled root helper requires a path and nonzero bypass mark")
+func ConfigureRootHelper(helperPath string, enabled bool, bypassMark uint32, socketDir string) error {
+	if enabled && (helperPath == "" || bypassMark == 0 || socketDir == "") {
+		return fmt.Errorf("TCP-Spoofing: enabled root helper requires a path, nonzero bypass mark, and writable socket directory")
 	}
 	helperConfig.Lock()
-	helperConfig.path, helperConfig.enabled, helperConfig.mark = helperPath, enabled, bypassMark
+	helperConfig.path, helperConfig.enabled, helperConfig.mark, helperConfig.socketDir = helperPath, enabled, bypassMark, socketDir
 	helperConfig.Unlock()
 	return nil
 }
@@ -41,14 +42,14 @@ func Stop() {
 	stopSockets()
 }
 
-func rootHelperEnabled() (string, bool, uint32) {
+func rootHelperEnabled() (string, bool, uint32, string) {
 	helperConfig.Lock()
 	defer helperConfig.Unlock()
-	return helperConfig.path, helperConfig.enabled, helperConfig.mark
+	return helperConfig.path, helperConfig.enabled, helperConfig.mark, helperConfig.socketDir
 }
 
-func acquireRootSockets(helperPath string, bypassMark uint32) (int, int, error) {
-	dir, err := os.MkdirTemp("", "tcpspoofing-")
+func acquireRootSockets(helperPath string, bypassMark uint32, socketDir string) (int, int, error) {
+	dir, err := os.MkdirTemp(socketDir, "tcpspoofing-")
 	if err != nil {
 		return -1, -1, err
 	}
