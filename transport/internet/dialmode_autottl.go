@@ -16,7 +16,7 @@ import (
 const (
 	autoTTLFallback = 10
 	autoTTLMax      = 40
-	autoTTLCacheFor = 10 * time.Minute
+	autoTTLCacheFor = 45 * time.Second // short: paths change on unstable networks
 )
 
 type autoTTLEntry struct {
@@ -25,6 +25,33 @@ type autoTTLEntry struct {
 }
 
 var autoTTLCache sync.Map // remote "ip:port" -> autoTTLEntry
+
+var autoTTLFlights sync.Map // remote "ip:port" -> *autoTTLFlight
+
+type autoTTLFlight struct {
+	done chan struct{}
+	ttl  byte
+}
+
+// shareTTL runs one search per key at a time; concurrent dials wait for its result.
+func shareTTL(ctx context.Context, key string, search func() byte) byte {
+	f := &autoTTLFlight{done: make(chan struct{}), ttl: autoTTLFallback}
+	if running, loaded := autoTTLFlights.LoadOrStore(key, f); loaded {
+		f = running.(*autoTTLFlight)
+	} else {
+		go func() {
+			f.ttl = search()
+			autoTTLFlights.Delete(key)
+			close(f.done)
+		}()
+	}
+	select {
+	case <-f.done:
+		return f.ttl
+	case <-ctx.Done():
+		return autoTTLFallback
+	}
+}
 
 // pickTTL binary searches the smallest TTL that reaches the server and returns
 // one less, so the packet passes the path but expires just before the server.
@@ -51,32 +78,34 @@ func findTTL(ctx context.Context, remote net.Addr, ipv6 bool) byte {
 	if e, ok := autoTTLCache.Load(key); ok && time.Now().Before(e.(autoTTLEntry).expires) {
 		return e.(autoTTLEntry).ttl
 	}
-	ControllersLock.Lock()
-	controllers := slices.Clone(Controllers)
-	ControllersLock.Unlock()
-	timeout := 1500 * time.Millisecond
-	ttl := pickTTL(func(n int) bool {
-		d := net.Dialer{Timeout: timeout, Control: func(network, address string, c syscall.RawConn) error {
-			for _, ctl := range controllers {
-				if err := ctl(network, address, c); err != nil {
-					return err
+	// The search outlives a canceled dial, as other dials may be waiting for it.
+	searchCtx := context.WithoutCancel(ctx)
+	return shareTTL(ctx, key, func() byte {
+		ControllersLock.Lock()
+		controllers := slices.Clone(Controllers)
+		ControllersLock.Unlock()
+		probe := func(n int) bool {
+			d := net.Dialer{Timeout: time.Second, Control: func(network, address string, c syscall.RawConn) error {
+				for _, ctl := range controllers {
+					if err := ctl(network, address, c); err != nil {
+						return err
+					}
 				}
+				return setSocketTTL(c, ipv6, n)
+			}}
+			conn, err := d.DialContext(searchCtx, "tcp", key)
+			if err != nil {
+				return false
 			}
-			return setSocketTTL(c, ipv6, n)
-		}}
-		conn, err := d.DialContext(ctx, "tcp", key)
-		if err != nil {
-			return false
+			conn.Close()
+			return true
 		}
-		conn.Close()
-		return true
+		// A lost packet must not look like a too low TTL, so a failure is tried twice.
+		ttl := pickTTL(func(n int) bool { return probe(n) || probe(n) })
+		autoTTLCache.Store(key, autoTTLEntry{ttl, time.Now().Add(autoTTLCacheFor)})
+		errors.LogInfo(searchCtx, "dialMode ttl.auto: using TTL ", ttl, " for ", key)
+		return ttl
 	})
-	if ctx.Err() != nil {
-		return autoTTLFallback
-	}
-	autoTTLCache.Store(key, autoTTLEntry{ttl, time.Now().Add(autoTTLCacheFor)})
-	errors.LogInfo(ctx, "dialMode ttl.auto: using TTL ", ttl, " for ", key)
-	return ttl
 }
 
 // resolveAutoTTL replaces "auto" steps (value 0) with the TTL found for remote.
