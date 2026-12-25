@@ -3,48 +3,33 @@ package core
 import (
 	"context"
 
-	"github.com/xtls/xray-core/common/session"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 )
 
-// XrayKey is the key type of Instance in Context, exported for test.
-type XrayKey int
+type coreInstanceKey struct{}
 
-const xrayKey XrayKey = 1
-
-// FromContext returns an Instance from the given context, or nil if the context doesn't contain one.
+// FromContext returns the Xray instance carried by ctx.
 func FromContext(ctx context.Context) *Instance {
-	if s, ok := ctx.Value(xrayKey).(*Instance); ok {
-		return s
+	if instance, ok := ctx.Value(coreInstanceKey{}).(*Instance); ok {
+		return instance
 	}
-	return nil
+	instance := xruntime.FromContext(ctx)
+	if instance == nil {
+		return nil
+	}
+	return &Instance{Instance: instance}
 }
 
-// MustFromContext returns an Instance from the given context, or panics if not present.
+// MustFromContext returns the Xray instance carried by ctx, or panics if absent.
 func MustFromContext(ctx context.Context) *Instance {
-	x := FromContext(ctx)
-	if x == nil {
+	instance := FromContext(ctx)
+	if instance == nil {
 		panic("X is not in context.")
 	}
-	return x
+	return instance
 }
 
-/*
-	toContext returns ctx from the given context, or creates an Instance if the context doesn't find that.
-
-It is unsupported to use this function to create a context that is suitable to invoke Xray's internal component
-in third party code, you shouldn't use //go:linkname to alias of this function into your own package and
-use this function in your third party code.
-
-For third party code, usage enabled by creating a context to interact with Xray's internal component is unsupported,
-and may break at any time.
-*/
-func toContext(ctx context.Context, v *Instance) context.Context {
-	if FromContext(ctx) != v {
-		ctx = context.WithValue(ctx, xrayKey, v)
-	}
-	return ctx
-}
-
-func (s *Instance) withContext(ctx context.Context) context.Context {
-	return session.ContextWithRunningCheck(toContext(ctx, s), s.IsRunning)
+func contextWithInstance(ctx context.Context, instance *Instance) context.Context {
+	ctx = xruntime.ContextWithInstance(ctx, instance.Instance)
+	return context.WithValue(ctx, coreInstanceKey{}, instance)
 }

@@ -29,6 +29,9 @@ func TestXrayDefaultDNS(t *testing.T) {
 	if _, ok := instance.DNS().(*localdns.Client); !ok {
 		t.Fatalf("default DNS client = %T", instance.DNS())
 	}
+	if instance.Stats() == nil {
+		t.Fatal("stats getter returned nil")
+	}
 }
 
 func TestXrayEmptyDNSWithoutDispatcher(t *testing.T) {

@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	utls "github.com/refraction-networking/utls"
 	"github.com/xtls/xray-core/common/crypto"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/session"
-	"golang.org/x/net/http2"
 
 	"github.com/miekg/dns"
+	utls "github.com/refraction-networking/utls"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/utils"
@@ -197,14 +197,8 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
 			return nil, 0, err
 		}
 		var client *http.Client
-		fingerprint := utls.HelloChrome_Auto
-		if oneConn {
-			fingerprint = utls.HelloChrome_120 // smaller ClientHello: no post-quantum key share
-		}
-		// All traffic sent by core should via xray's internet.DialSystem
-		// This involves the behavior of some Android VPN GUI clients
 		newTransport := func() *http2.Transport {
-			return &http2.Transport{
+			tr := &http2.Transport{
 				IdleConnTimeout: net.ConnIdleTimeout,
 				ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
 				DialTLSContext: func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
@@ -228,15 +222,24 @@ func dnsQuery(server string, domain string, sockopt *internet.SocketConfig) ([]b
 					}
 
 					if !h2c {
-						conn = utls.UClient(conn, &utls.Config{ServerName: host}, fingerprint)
-						if err := conn.(*utls.UConn).HandshakeContext(ctx); err != nil {
-							conn.Close()
-							return nil, err
+						tlsConfig := &tls.Config{ServerName: host}
+						if oneConn {
+							utlsConn := UClient(conn, tlsConfig, &utls.HelloChrome_120).(*UConn)
+							if err := utlsConn.HandshakeContext(ctx); err != nil {
+								_ = conn.Close()
+								return nil, err
+							}
+							return utlsConn, nil
 						}
+						return ChromeClient(ctx, conn, tlsConfig)
 					}
 					return conn, nil
 				},
 			}
+			if !oneConn {
+				tr.Browser = http2.Chromium
+			}
+			return tr
 		}
 		if oneConn {
 			// Fresh transport per query (no reuse); torn down after the request.

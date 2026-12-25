@@ -3,7 +3,7 @@ package dns
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
+	gotls "crypto/tls"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/crypto"
 	"github.com/xtls/xray-core/common/errors"
+	"github.com/xtls/xray-core/common/http2"
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/net/cnc"
@@ -23,7 +24,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/common/utils"
 	"github.com/xtls/xray-core/transport/internet"
-	"golang.org/x/net/http2"
+	"github.com/xtls/xray-core/transport/internet/tls"
 )
 
 // DoHNameServer implemented DNS over HTTPS (RFC8484) Wire Format,
@@ -32,10 +33,16 @@ import (
 type DoHNameServer struct {
 	cacheController *CacheController
 	httpClient      *http.Client
-	dialContext     func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error)
+	dialContext     func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error)
 	oneConn         bool
 	dohURL          string
 	clientIP        net.IP
+}
+
+// Close implements common.Closable.
+func (s *DoHNameServer) Close() error {
+	s.httpClient.CloseIdleConnections()
+	return s.cacheController.Close()
 }
 
 // NewDoHNameServer creates DOH/DOHL client object for remote/local resolving.
@@ -51,7 +58,7 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 		dohURL:          url.String(),
 		clientIP:        clientIP,
 	}
-	s.dialContext = func(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
+	s.dialContext = func(ctx context.Context, network, addr string, cfg *gotls.Config) (net.Conn, error) {
 		dest, err := net.ParseDestination(network + ":" + addr)
 		if err != nil {
 			return nil, err
@@ -97,20 +104,21 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
 			}
 		}
 		if !h2c {
-			fingerprint := utls.HelloChrome_Auto
 			if s.oneConn {
-				fingerprint = utls.HelloChrome_120 // smaller ClientHello: no post-quantum key share
-			}
-			conn = utls.UClient(conn, &utls.Config{ServerName: url.Hostname()}, fingerprint)
-			if err := conn.(*utls.UConn).HandshakeContext(ctx); err != nil {
-				conn.Close()
-				return nil, err
+				conn = tls.UClient(conn, &gotls.Config{ServerName: url.Hostname()}, &utls.HelloChrome_120)
+				if err := conn.(*tls.UConn).HandshakeContext(ctx); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
+			} else {
+				return tls.ChromeClient(ctx, conn, &gotls.Config{ServerName: url.Hostname()})
 			}
 		}
 		return conn, nil
 	}
 	s.httpClient = &http.Client{
 		Transport: &http2.Transport{
+			Browser:         http2.Chromium,
 			IdleConnTimeout: net.ConnIdleTimeout,
 			ReadIdleTimeout: net.ChromeH2KeepAlivePeriod,
 			DialTLSContext:  s.dialContext,

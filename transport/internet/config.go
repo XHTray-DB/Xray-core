@@ -1,6 +1,7 @@
 package internet
 
 import (
+	"github.com/xtls/xray-core/common"
 	"github.com/xtls/xray-core/common/errors"
 	"github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
@@ -8,10 +9,10 @@ import (
 
 type ConfigCreator func() interface{}
 
-// Transport groups the configuration, dialer, and optional listener for a protocol.
+// Transport groups the configuration, dialer constructor, and optional listener for a protocol.
 type Transport struct {
 	NewConfig ConfigCreator
-	Dial      DialFunc
+	NewDialer NewDialerFunc
 	Listen    ListenFunc
 }
 
@@ -46,16 +47,26 @@ func (c *TransportConfig) GetTypedSettings() (interface{}, error) {
 	return c.Settings.GetInstance()
 }
 
+func normalizeProtocolName(name string) string {
+	switch name {
+	case "", "tcp":
+		return "raw"
+	case "splithttp":
+		return "xhttp"
+	default:
+		return name
+	}
+}
+
 func (c *TransportConfig) GetUnifiedProtocolName() string {
-	return c.ProtocolName
+	return normalizeProtocolName(c.ProtocolName)
 }
 
 func (c *StreamConfig) GetEffectiveProtocol() string {
-	if c == nil || len(c.ProtocolName) == 0 {
-		return "tcp"
+	if c == nil {
+		return "raw"
 	}
-
-	return c.ProtocolName
+	return normalizeProtocolName(c.ProtocolName)
 }
 
 func (c *StreamConfig) GetEffectiveTransportSettings() (interface{}, error) {
@@ -140,4 +151,111 @@ func (s DomainStrategy) GetDynamicStrategy(addrFamily net.AddressFamily) DomainS
 	default:
 	}
 	return s
+}
+
+// MemoryStreamConfig is a parsed form of StreamConfig. It is used to reduce the number of Protobuf parses.
+type MemoryStreamConfig struct {
+	FinalMask
+
+	Destination      *net.Destination
+	ProtocolName     string
+	ProtocolSettings interface{}
+	SecurityType     string
+	SecuritySettings interface{}
+	QuicParams       *QuicParams
+	DownloadSettings *MemoryStreamConfig
+}
+
+// ToMemoryStreamConfig converts a StreamConfig to MemoryStreamConfig. It returns a default non-nil MemoryStreamConfig for nil input.
+func ToMemoryStreamConfig(s *StreamConfig) (*MemoryStreamConfig, error) {
+	ets, err := s.GetEffectiveTransportSettings()
+	if err != nil {
+		return nil, err
+	}
+
+	mss := &MemoryStreamConfig{
+		ProtocolName:     s.GetEffectiveProtocol(),
+		ProtocolSettings: ets,
+	}
+
+	if s != nil {
+		if s.Address != nil {
+			mss.Destination = &net.Destination{
+				Address: s.Address.AsAddress(),
+				Port:    net.Port(s.Port),
+				Network: net.Network_TCP,
+			}
+		}
+		mss.SocketSettings = s.SocketSettings
+	}
+
+	if s != nil && s.HasSecuritySettings() {
+		ess, err := s.GetEffectiveSecuritySettings()
+		if err != nil {
+			return nil, err
+		}
+		mss.SecurityType = s.SecurityType
+		mss.SecuritySettings = ess
+	}
+
+	var tcpMasks, tcp4Masks, tcp6Masks []TCPMask
+	var udpMasks, udp4Masks, udp6Masks []UDPMask
+	if s != nil {
+		for i := range s.Tcpmasks {
+			instance := common.Must2(s.Tcpmasks[i].GetInstance())
+			tcpMasks = append(tcpMasks, instance.(TCPMask))
+		}
+		for i := range s.Tcp4Masks {
+			instance := common.Must2(s.Tcp4Masks[i].GetInstance())
+			tcp4Masks = append(tcp4Masks, instance.(TCPMask))
+		}
+		for i := range s.Tcp6Masks {
+			instance := common.Must2(s.Tcp6Masks[i].GetInstance())
+			tcp6Masks = append(tcp6Masks, instance.(TCPMask))
+		}
+		for i := range s.Udpmasks {
+			instance := common.Must2(s.Udpmasks[i].GetInstance())
+			udpMasks = append(udpMasks, instance.(UDPMask))
+		}
+		for i := range s.Udp4Masks {
+			instance := common.Must2(s.Udp4Masks[i].GetInstance())
+			udp4Masks = append(udp4Masks, instance.(UDPMask))
+		}
+		for i := range s.Udp6Masks {
+			instance := common.Must2(s.Udp6Masks[i].GetInstance())
+			udp6Masks = append(udp6Masks, instance.(UDPMask))
+		}
+		if len(tcpMasks) > 0 && (len(tcp4Masks) > 0 || len(tcp6Masks) > 0) {
+			return nil, errors.New("finalmask: generic TCP masks and family-specific TCP masks are mutually exclusive")
+		}
+		if len(udpMasks) > 0 && (len(udp4Masks) > 0 || len(udp6Masks) > 0) {
+			return nil, errors.New("finalmask: generic UDP masks and family-specific UDP masks are mutually exclusive")
+		}
+		isDialMask := func(mask interface{}) bool {
+			_, ok := mask.(interface{ HandleDial() })
+			return ok
+		}
+		for _, list := range [][]TCPMask{tcp4Masks, tcp6Masks} {
+			for _, mask := range list {
+				if isDialMask(mask) {
+					return nil, errors.New("finalmask: a dial-controlling mask cannot be used in family-specific TCP masks")
+				}
+			}
+		}
+		for _, list := range [][]UDPMask{udp4Masks, udp6Masks} {
+			for _, mask := range list {
+				if isDialMask(mask) {
+					return nil, errors.New("finalmask: a dial-controlling mask cannot be used in family-specific UDP masks")
+				}
+			}
+		}
+	}
+	mss.FinalMask = NewFinalMask(tcpMasks, udpMasks, mss.SocketSettings)
+	mss.FinalMask.SetFamilyMasks(tcp4Masks, tcp6Masks, udp4Masks, udp6Masks)
+
+	if s != nil && s.QuicParams != nil {
+		mss.QuicParams = s.QuicParams
+	}
+
+	return mss, nil
 }

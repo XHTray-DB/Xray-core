@@ -67,12 +67,12 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 				// The same handshake as the websocket package does by itself
 				cn := gotls.Client(pconn, tlsConfig)
 				if err := cn.HandshakeContext(ctx); err != nil {
-					cn.Close()
+					_ = cn.Close()
 					return nil, err
 				}
 				if !tlsConfig.InsecureSkipVerify {
 					if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
-						cn.Close()
+						_ = cn.Close()
 						return nil, err
 					}
 				}
@@ -84,12 +84,12 @@ func dialWebSocket(ctx context.Context, dest net.Destination, streamSettings *in
 			hctx, hcancel := tls.HandshakeTimeoutContext(ctx, tConfig.HandshakeTimeout())
 			defer hcancel()
 			if err := cn.WebsocketHandshakeContext(hctx); err != nil {
-				cn.Close()
+				_ = cn.Close()
 				return nil, err
 			}
 			if !tlsConfig.InsecureSkipVerify {
 				if err := cn.VerifyHostname(tlsConfig.ServerName); err != nil {
-					cn.Close()
+					_ = cn.Close()
 					return nil, err
 				}
 			}
