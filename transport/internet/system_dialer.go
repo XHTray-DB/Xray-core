@@ -117,6 +117,7 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
 		ipv6 := addrIsIPv6(conn.RemoteAddr())
 		oob, ttl := forFamily(dialOpts.oob, ipv6), forFamily(dialOpts.ttl, ipv6)
 		if len(oob) > 0 || len(ttl) > 0 {
+			ttl = resolveAutoTTL(ctx, ttl, conn.RemoteAddr(), ipv6)
 			conn = newDialModeConn(conn, oob, ttl, ipv6)
 		}
 	}

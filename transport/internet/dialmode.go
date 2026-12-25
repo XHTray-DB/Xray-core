@@ -228,6 +228,10 @@ func parseDialModeList(list string, minValue int, dialMode string) ([]dialStep, 
 			steps = append(steps, dialStep{passthrough: true})
 			continue
 		}
+		if part == "auto" && minValue == 1 { // ttl only; v 0 means "find at dial time"
+			steps = append(steps, dialStep{v: 0})
+			continue
+		}
 		n, err := strconv.Atoi(part)
 		if err != nil || n < minValue || n > 255 {
 			return nil, errors.New("invalid dialMode: ", dialMode)
